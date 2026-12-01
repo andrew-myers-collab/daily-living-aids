@@ -1,5 +1,7 @@
 # daily-living-aids
 
+[![ci](https://github.com/andrew-myers-collab/daily-living-aids/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/daily-living-aids/actions/workflows/ci.yml)
+
 > **These aids are not medical devices. Test each print with the user. Stop use if a part cracks or the key, pen, or lid slips.**
 
 Small aids such as a key turner, a button hook, a jar opener, and a pen grip help people with limited hand
@@ -46,8 +48,28 @@ a solid PLA part (1.24 g/cm3). The numbers appear after the first CI run (see be
 
 ## Sample renders
 
-Pending CI. The `render` job in `.github/workflows/ci.yml` renders all 8 presets and uploads
-`out/` (STL and iso PNG files) as the `renders` artifact. Local render output is not committed.
+These images and this log come from the `render` job of the GitHub Actions workflow (real OpenSCAD output).
+
+![HOOK-L_iso](docs/renders/HOOK-L_iso.png)
+![HOOK-M_iso](docs/renders/HOOK-M_iso.png)
+![JAR-M_iso](docs/renders/JAR-M_iso.png)
+![JAR-NOHANDLE_iso](docs/renders/JAR-NOHANDLE_iso.png)
+![KEY-L_iso](docs/renders/KEY-L_iso.png)
+![KEY-M_iso](docs/renders/KEY-M_iso.png)
+![PEN-M_iso](docs/renders/PEN-M_iso.png)
+![PEN-THICK_iso](docs/renders/PEN-THICK_iso.png)
+
+```text
+Daily living aids. Not a medical device. Check every aid with the user before regular use.
+  KEY-M: 580 triangles, checks OK, volume 48.7 cm3, mass 60 g (PLA)
+  KEY-L: 580 triangles, checks OK, volume 80.7 cm3, mass 100 g (PLA)
+  HOOK-M: 4748 triangles, checks OK, volume 49.5 cm3, mass 61 g (PLA)
+  HOOK-L: 4748 triangles, checks OK, volume 125.3 cm3, mass 155 g (PLA)
+  JAR-M: 1772 triangles, checks OK, volume 180.4 cm3, mass 224 g (PLA)
+  JAR-NOHANDLE: 1756 triangles, checks OK, volume 150.2 cm3, mass 186 g (PLA)
+  PEN-M: 2612 triangles, checks OK, volume 10.9 cm3, mass 13 g (PLA)
+  PEN-THICK: 2700 triangles, checks OK, volume 19.9 cm3, mass 25 g (PLA)
+```
 
 ## How to measure
 
