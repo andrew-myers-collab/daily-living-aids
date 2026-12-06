@@ -26,6 +26,9 @@ jobs:
         run: |
           python aids.py presets
           python aids.py card KEY-M
+          python aids.py presets --strict
+          python aids.py check samples/my_key.json --strict --format json
+          python aids.py card PEN-M --material PETG --infill 20
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 90

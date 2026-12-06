@@ -16,6 +16,9 @@ python aids.py check samples/my_key.json   # check one key turner from its measu
 python aids.py presets                     # validate the 8 presets and write presets/*.json
 python aids.py render                      # needs OpenSCAD 2021.01 or later; writes out/*.stl and out/*_iso.png
 python aids.py card KEY-M                  # print a summary card
+python aids.py check samples/extra/AID019_pen_flat_wall.json --strict   # strict rules AID019, AID020
+python aids.py check samples/my_key.json --format json                  # machine-readable result
+python aids.py card PEN-M --material PETG --infill 20                   # mass for a part with infill
 python -m unittest discover -s tests -t .  # tests, no OpenSCAD needed
 ```
 
@@ -168,9 +171,81 @@ Range checks run first. Cross checks run only when all range checks pass.
 | AID016 | Pen grip: (grip_diameter / 2 - bore / 2) * 0.75 < 2.0 |
 | AID017 | Pen grip: split is true and pen_diameter < 7 |
 | AID018 | Jar opener: handle_length above 0 and under 40 |
+| AID019 | Pen grip, `--strict` only: exact flat-side wall `0.375 * grip_diameter - bore / 2` < 2.0 |
+| AID020 | Pen grip, `--strict` only: finger_dimples is 3 and `grip_diameter / 2 - bore / 2 - 2` < 2.0 |
 
 `render` checks every STL: bounding box within 0.5 mm of the Python formulas, volume above zero. It also
 checks that every PNG has the PNG signature and is over 2000 bytes.
+
+### Strict checks (`--strict`)
+
+`check FILE --strict` and `presets --strict` also run the rules AID019 and up (function `extra_checks`).
+Without the flag, the output and exit codes are the same as before. The strict rules run only when all
+range checks pass. AID016 stays as it is; AID019 is the exact version of the same wall.
+
+- AID019, exact flat-side wall of the pen grip. The hull corners sit on a circle of radius `g / 4` and have
+  radius `g / 4`, so a flat side is `g / 8 + g / 4 = 0.375 * g` from the axis. The wall is
+  `0.375 * grip_diameter - bore / 2`. For PEN-M: `9.0 - 4.6 = 4.4` mm.
+- AID020, wall under a finger dimple. A dimple sinks 2 mm into the corner wall, so the wall under it is
+  `grip_diameter / 2 - bore / 2 - 2`. The rule runs only when `finger_dimples` is 3.
+
+```
+$ python aids.py check samples/extra/AID019_pen_flat_wall.json --strict
+AID019: exact flat-side wall is 0.875 mm, under 2.0 mm
+$ python aids.py check samples/extra/AID020_pen_dimple_wall.json --strict
+AID020: wall under a finger dimple is 1.900 mm, under 2.0 mm
+$ python aids.py presets --strict
+...
+Strict checks (AID019, AID020): all presets pass
+```
+
+The planted sets are in `samples/extra/`. Without `--strict`, both files pass. All 8 presets pass with
+`--strict`. For a valid pen grip, `check --strict` adds one line with the exact flat-side wall and the wall
+under a dimple.
+
+### JSON output (`check --format json`)
+
+`check FILE --format json` prints one JSON object with sorted keys: `aid`, `ok`, `errors`, `derived`.
+`errors` holds the same lines as the text output, including `--strict` findings. `derived` holds the
+expected size and the aid values (slot, loop opening, step diameters, or bore and walls) when the set is
+valid, and `{}` when it is not. The exit codes do not change: 0 valid, 1 invalid, 2 unreadable file (text
+message on stderr). The default `--format text` output is unchanged.
+
+```
+$ python aids.py check samples/extra/AID020_pen_dimple_wall.json --strict --format json
+{
+  "aid": "pen_grip",
+  "derived": {},
+  "errors": [
+    "AID020: wall under a finger dimple is 1.900 mm, under 2.0 mm"
+  ],
+  "ok": false
+}
+```
+
+## Card mass with material and infill
+
+`card PRESET [--material PLA|PETG|TPU] [--infill PCT] [--shell-fraction F]`
+
+| Option | Values | Default |
+|---|---|---|
+| `--material` | PLA (1.24 g/cm3), PETG (1.27 g/cm3), TPU (1.21 g/cm3) | PLA |
+| `--infill` | 0..100 percent | 100 |
+| `--shell-fraction` | 0..1, share of the volume that prints solid (walls, top, bottom) | 0.5 |
+
+The mass is `density * volume * (F + (1 - F) * infill / 100)`, with the volume from `out/PRESET.stl`. With
+the defaults, the card text is the same as before (`Mass (PLA): ... g solid`). When the material or the
+infill is not the default, the mass line names both. An infill outside 0..100 or a shell fraction outside
+0..1 exits with code 2. Before a render, the card still says that the mass is not known.
+
+```
+$ python aids.py card PEN-M --material PETG --infill 20
+...
+Mass (PETG):   not known until the part is rendered (python aids.py render)
+  (PETG, 20 percent infill, shell fraction 0.5)
+```
+
+After a render, the same line reads for example `Mass (PETG):   8 g PETG, 20 percent infill, shell fraction 0.5`.
 
 ## Design notes
 
@@ -180,15 +255,19 @@ checks that every PNG has the PNG signature and is over 2000 bytes.
   `openscad -p FILE -P PRESET`.
 - No `minkowski()`. Chamfers and roundings use `hull()` and `rotate_extrude()`. The code targets OpenSCAD 2021.01.
 - The mass on a card comes from the rendered STL (`out/PRESET.stl`). Before a render, the card says it is not known.
+- New rules (AID019 and up) live in `extra_checks()` and run only with `--strict`, so `validate()` and the
+  old output stay the same. Their planted samples are in `samples/extra/`.
 
 ## Limits
 
 - All limits and constants are this project's design choices. No public standard sets sizes for these aids.
 - The project makes no claim about torque, strength, or that an aid suits a condition.
-- AID016 uses a fixed factor of 0.75 for the flat side of the pen grip. It is an estimate: the real flat-side wall is
-  `0.375 * grip_diameter - bore / 2`, which is smaller for thick pens in a small grip. Check the printed wall.
-- Finger dimples sink 2 mm into the corner wall. The wall under a dimple is 2 mm thinner than the rule value.
-- The mass is the mass of a solid PLA part. Real prints with infill weigh less.
+- AID016 still uses a fixed factor of 0.75 for the flat side of the pen grip (an estimate). Use `--strict` for the
+  exact flat-side wall (AID019) and the wall under a finger dimple (AID020). Without the flag, these walls are
+  not checked. Check the printed wall.
+- The infill mass uses one shell fraction for the whole part. The real shell share depends on the slicer
+  settings and the part shape, so the value is an estimate. The densities are typical values, not data
+  from a specific filament.
 - The OpenSCAD models run only in CI here. They were not rendered on the machine that wrote this code.
 - Other aids, metal parts, springs, moving parts, and a GUI are out of scope.
 

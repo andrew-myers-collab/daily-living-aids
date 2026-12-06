@@ -1,6 +1,7 @@
 """Daily living aids: validate measurements, write OpenSCAD presets, render, check STL, print cards.
 
 Standard library only. Sub-commands: check, presets, render, card.
+Flag --strict (check, presets) adds the rules AID019 and up.
 Exit codes: 0 OK, 1 validation or render check failed, 2 usage error, unknown aid or preset.
 """
 import argparse
@@ -34,6 +35,10 @@ JAR_BAR_THICKNESS = 12
 JAR_STUB_LIMIT = 40
 PEN_WALL_MIN = 2.0
 PEN_SPLIT_MIN_PEN = 7
+PEN_DIMPLE_DEPTH = 2
+
+# Densities (g/cm3) for the card mass. PLA stays the default.
+DENSITY = {"PLA": PLA_G_PER_CM3, "PETG": 1.27, "TPU": 1.21}
 
 FLOAT, INT, BOOL, CHOICE = "float", "int", "bool", "choice"
 
@@ -198,6 +203,29 @@ def validate(data):
     return errors
 
 
+def extra_checks(aid, p):
+    """Strict checks AID019 and up (flag --strict). Return [] when the range checks fail."""
+    if aid not in PARAMS or not isinstance(p, dict) or range_errors(aid, p):
+        return []
+    errors = []
+    if aid == "pen_grip":
+        flat = pen_flat_wall(p)
+        if less(flat, PEN_WALL_MIN):
+            errors.append(f"AID019: exact flat-side wall is {flat:.3f} mm, under {PEN_WALL_MIN} mm")
+        dimple = pen_dimple_wall(p)
+        if p["finger_dimples"] == 3 and less(dimple, PEN_WALL_MIN):
+            errors.append(f"AID020: wall under a finger dimple is {dimple:.3f} mm, under {PEN_WALL_MIN} mm")
+    return errors
+
+
+def all_errors(data, strict=False):
+    """validate() plus extra_checks() when strict is set."""
+    errors = validate(data)
+    if strict and isinstance(data, dict):
+        errors += extra_checks(data.get("aid"), data)
+    return errors
+
+
 # ---------------------------------------------------------------- geometry
 
 def defaults(aid):
@@ -244,6 +272,16 @@ def pen_bore(p):
 def pen_wall(p):
     """Wall at the flat side. The 0.75 factor is a design constant of the hull shape."""
     return (p["grip_diameter"] / 2 - pen_bore(p) / 2) * PEN_FLAT_FACTOR
+
+
+def pen_flat_wall(p):
+    """Exact wall at a flat side: the flat sits g/8 + g/4 = 0.375 * g from the axis."""
+    return 0.375 * p["grip_diameter"] - pen_bore(p) / 2
+
+
+def pen_dimple_wall(p):
+    """Wall under a finger dimple: corner wall minus the 2 mm dimple depth."""
+    return p["grip_diameter"] / 2 - pen_bore(p) / 2 - PEN_DIMPLE_DEPTH
 
 
 def expected_size(aid, p):
@@ -306,11 +344,11 @@ def preset_sets(aid):
     return {"fileFormatVersion": "1", "parameterSets": sets}
 
 
-def write_presets(root=ROOT):
+def write_presets(root=ROOT, strict=False):
     """Validate all presets and write one file per aid. Return the list of errors."""
     errors = []
     for name in PRESETS:
-        errors += [f"{name}: {e}" for e in validate(preset_params(name))]
+        errors += [f"{name}: {e}" for e in all_errors(preset_params(name), strict)]
     if errors:
         return errors
     os.makedirs(os.path.join(root, PRESET_DIR), exist_ok=True)
@@ -392,6 +430,11 @@ def check_png(path):
 
 def mass_g(volume_cm3):
     return volume_cm3 * PLA_G_PER_CM3
+
+
+def print_mass_g(volume_cm3, material="PLA", infill=100, shell=0.5):
+    """Mass with infill: the shell share is solid, the rest is filled at infill percent."""
+    return DENSITY[material] * volume_cm3 * (shell + (1 - shell) * infill / 100)
 
 
 # ---------------------------------------------------------------- render
@@ -481,14 +524,40 @@ def cmd_render(only=None):
 
 # ---------------------------------------------------------------- commands
 
-def cmd_check(path):
+def derived_values(aid, p, strict=False):
+    """Derived values of a valid set, for JSON output. Numbers are rounded to 3 places."""
+    def r(v):
+        return round(v, 3)
+    d = {"expected_size": [r(v) for v in expected_size(aid, p)]}
+    if aid == "key_turner":
+        d["slot"] = [r(v) for v in slot_size(p)]
+    elif aid == "button_hook":
+        d["loop_opening"] = r(hook_opening(p))
+    elif aid == "jar_opener":
+        d["step_diameters"] = [r(v) for v in jar_steps(p)]
+    else:
+        d["bore"] = r(pen_bore(p))
+        d["flat_wall_estimate"] = r(pen_wall(p))
+        if strict:
+            d["flat_wall"] = r(pen_flat_wall(p))
+            d["dimple_wall"] = r(pen_dimple_wall(p))
+    return d
+
+
+def cmd_check(path, strict=False, fmt="text"):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as exc:
         print(f"Cannot read {path}: {exc}", file=sys.stderr)
         return 2
-    errors = validate(data)
+    errors = all_errors(data, strict)
+    if fmt == "json":
+        aid = data.get("aid") if isinstance(data, dict) else None
+        out = {"aid": aid, "ok": not errors, "errors": errors,
+               "derived": {} if errors else derived_values(aid, data, strict)}
+        print(json.dumps(out, sort_keys=True, indent=2))
+        return 1 if errors else 0
     if errors:
         print("\n".join(errors))
         return 1
@@ -504,22 +573,27 @@ def cmd_check(path):
         print("  step diameters: " + ", ".join(f"{d:.1f}" for d in jar_steps(data)) + " mm")
     else:
         print(f"  bore: {pen_bore(data):.1f} mm, flat-side wall estimate: {pen_wall(data):.2f} mm")
+        if strict:
+            print(f"  strict: exact flat-side wall {pen_flat_wall(data):.2f} mm, "
+                  f"wall under a dimple {pen_dimple_wall(data):.2f} mm")
     return 0
 
 
-def cmd_presets():
+def cmd_presets(strict=False):
     print(BANNER)
-    errors = write_presets()
+    errors = write_presets(strict=strict)
     if errors:
         print("\n".join(errors))
         return 1
     print(f"Wrote {len(AIDS)} preset files ({len(PRESETS)} synthetic presets, all valid)")
     for name in PRESETS:
         print(f"  {name}: {summary(PRESETS[name][0], preset_params(name))}")
+    if strict:
+        print("Strict checks (AID019, AID020): all presets pass")
     return 0
 
 
-def card_text(name, root=ROOT):
+def card_text(name, root=ROOT, material="PLA", infill=100, shell=0.5):
     """Plain text card for one preset. The mass comes from out/<preset>.stl when it exists."""
     aid = PRESETS[name][0]
     p = preset_params(name)
@@ -529,11 +603,18 @@ def card_text(name, root=ROOT):
         lines.append(f"  {key + ':':20s}{value}" + (" mm" if kind in (FLOAT,) else ""))
     lines.append(f"Expected size: {size_text(expected_size(aid, p))}")
     stl = os.path.join(root, OUT_DIR, f"{name}.stl")
+    label = f"{'Mass (' + material + '):':15s}"
+    custom = material != "PLA" or infill != 100
     if os.path.exists(stl):
         volume = stl_volume(read_stl(stl)) / 1000
-        lines.append(f"Mass (PLA):    {mass_g(volume):.0f} g solid, from {OUT_DIR}/{name}.stl")
+        mass = print_mass_g(volume, material, infill, shell)
+        how = (f"{material}, {infill:g} percent infill, shell fraction {shell:g}" if custom
+               else "solid")
+        lines.append(f"{label}{mass:.0f} g {how}, from {OUT_DIR}/{name}.stl")
     else:
-        lines.append("Mass (PLA):    not known until the part is rendered (python aids.py render)")
+        lines.append(f"{label}not known until the part is rendered (python aids.py render)")
+        if custom:
+            lines.append(f"  ({material}, {infill:g} percent infill, shell fraction {shell:g})")
     lines.append("Print notes:")
     lines += [f"  - {note}" for note in PRINT_NOTES[aid]]
     lines.append("Not a medical device. Check the aid with the user before regular use. "
@@ -541,11 +622,18 @@ def card_text(name, root=ROOT):
     return "\n".join(lines)
 
 
-def cmd_card(name):
+def cmd_card(name, material="PLA", infill=100, shell=0.5):
     if name not in PRESETS:
         print(f"Unknown preset '{name}'. Presets: {', '.join(PRESETS)}", file=sys.stderr)
         return 2
-    print(card_text(name))
+    # "not a <= x <= b" also catches NaN.
+    if not 0 <= infill <= 100:
+        print(f"--infill must be 0..100, got {infill:g}", file=sys.stderr)
+        return 2
+    if not 0 <= shell <= 1:
+        print(f"--shell-fraction must be 0..1, got {shell:g}", file=sys.stderr)
+        return 2
+    print(card_text(name, material=material, infill=infill, shell=shell))
     return 0
 
 
@@ -554,23 +642,29 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("check", help="validate one JSON file")
     p.add_argument("file")
-    sub.add_parser("presets", help="validate presets and write the OpenSCAD preset files")
+    p.add_argument("--strict", action="store_true", help="also run AID019 and up")
+    p.add_argument("--format", choices=("text", "json"), default="text")
+    p = sub.add_parser("presets", help="validate presets and write the OpenSCAD preset files")
+    p.add_argument("--strict", action="store_true", help="also run AID019 and up")
     p = sub.add_parser("render", help="render presets with OpenSCAD and check the files")
     p.add_argument("--only", metavar="PRESET")
     p = sub.add_parser("card", help="print a summary card")
     p.add_argument("preset")
+    p.add_argument("--material", choices=list(DENSITY), default="PLA")
+    p.add_argument("--infill", type=float, default=100, metavar="PCT")
+    p.add_argument("--shell-fraction", type=float, default=0.5, metavar="F")
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.command == "check":
-        return cmd_check(args.file)
+        return cmd_check(args.file, args.strict, args.format)
     if args.command == "presets":
-        return cmd_presets()
+        return cmd_presets(args.strict)
     if args.command == "render":
         return cmd_render(args.only)
-    return cmd_card(args.preset)
+    return cmd_card(args.preset, args.material, args.infill, args.shell_fraction)
 
 
 if __name__ == "__main__":
